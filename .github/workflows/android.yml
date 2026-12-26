@@ -38,11 +38,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Verificar código Rust (desktop, rápido)
+        run: |
+          set -o pipefail
+          cargo check --workspace 2>&1 | tee check.log
+
       - name: Instalar cargo-apk
-        run: cargo install cargo-apk --locked
+        run: cargo install cargo-apk --locked 2>&1 | tee install-cargo-apk.log
 
       - name: Compilar APK
-        run: cargo apk build --lib -p opencode-app --release
+        run: |
+          set -o pipefail
+          cargo apk build --lib -p opencode-app --release 2>&1 | tee build-android.log
 
       - name: Coletar APK
         run: |
@@ -50,6 +57,17 @@ jobs:
           find target -name "*.apk" -path "*release*" -exec cp {} dist/ \;
           ls -la dist
           test -n "$(ls dist/*.apk 2>/dev/null)"
+
+      - name: Enviar logs de diagnóstico
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            check.log
+            install-cargo-apk.log
+            build-android.log
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
