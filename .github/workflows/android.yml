@@ -22,11 +22,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Instalar plataforma Android 36 e build-tools
+      - name: Instalar plataforma Android 37 e build-tools
         run: |
           SDKM="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n1)"
           yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKM" "platforms;android-37" "build-tools;37.0.0"
 
       - uses: gradle/actions/setup-gradle@v4
         with:

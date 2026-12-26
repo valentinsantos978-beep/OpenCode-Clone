@@ -32,7 +32,7 @@ O APK é assinado com a chave de debug, então serve para instalar direto no cel
 
 ## Compilar localmente (opcional)
 
-Com JDK 17 e Android SDK (plataforma 36) instalados:
+Com JDK 17 e Android SDK (plataforma 37) instalados:
 
 ```bash
 gradle :app:assembleDebug
