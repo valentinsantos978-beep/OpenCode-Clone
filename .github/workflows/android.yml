@@ -33,7 +33,16 @@ jobs:
           gradle-version: "8.9"
 
       - name: Compilar APK (debug, já assinado)
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Anotar erros de compilação
+        if: failure()
+        run: |
+          grep -E "^e: |What went wrong|Could not|error:" build.log | head -n 60 | while IFS= read -r line; do
+            echo "::error title=compilacao::${line//$'\r'/}"
+          done
 
       - name: Coletar APK
         run: |
