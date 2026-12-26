@@ -58,6 +58,18 @@ jobs:
           ls -la dist
           test -n "$(ls dist/*.apk 2>/dev/null)"
 
+      - name: Anotar erros de compilação
+        if: always()
+        run: |
+          for f in check.log build-android.log install-cargo-apk.log; do
+            [ -f "$f" ] || continue
+            grep -nE "error|Error|failed|panicked|No such file" "$f" | head -n 40 | while IFS= read -r line; do
+              echo "::error title=$f::${line//$'\r'/}"
+            done
+            echo "----- ultimas 80 linhas de $f -----"
+            tail -n 80 "$f"
+          done
+
       - name: Enviar logs de diagnóstico
         if: always()
         uses: actions/upload-artifact@v4
