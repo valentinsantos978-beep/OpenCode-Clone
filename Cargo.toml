@@ -5,4 +5,7 @@ members = ["crates/core", "crates/app"]
 [profile.release]
 opt-level = 3
 codegen-units = 1
+lto = "thin"
 strip = true
+debug = false
+incremental = false
