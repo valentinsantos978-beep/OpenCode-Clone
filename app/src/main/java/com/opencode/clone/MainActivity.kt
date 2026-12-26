@@ -507,7 +507,7 @@ fun ProvidersScreen(store: AppStore, notify: (String) -> Unit) {
                     if (p.id == "custom") {
                         OutlinedTextField(
                             value = store.customBase,
-                            onValueChange = { store.setCustomBase(it) },
+                            onValueChange = { store.updateCustomBase(it) },
                             label = { Text("URL base") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -628,12 +628,12 @@ fun SettingsScreen(store: AppStore) {
                         title = "Raciocínio em tempo real",
                         subtitle = "Mostra o que o modelo está pensando enquanto escreve.",
                         checked = store.showThinking,
-                    ) { store.setShowThinking(it) }
+                    ) { store.updateShowThinking(it) }
                     SettingRow(
                         title = "Raciocínio estendido (Anthropic)",
                         subtitle = "Pede ao Claude que pense antes de responder. Só para modelos que suportam.",
                         checked = store.anthropicThinking,
-                    ) { store.setAnthropicThinking(it) }
+                    ) { store.updateAnthropicThinking(it) }
                 }
             }
         }

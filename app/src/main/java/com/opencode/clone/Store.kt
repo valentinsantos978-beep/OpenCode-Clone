@@ -92,18 +92,18 @@ class AppStore(ctx: Context) {
         saveSettings()
     }
 
-    fun setCustomBase(base: String) {
+    fun updateCustomBase(base: String) {
         customBase = base
         saveSettings()
     }
 
     // ------------------------------------------------------------ ajustes
-    fun setShowThinking(v: Boolean) {
+    fun updateShowThinking(v: Boolean) {
         showThinking = v
         saveSettings()
     }
 
-    fun setAnthropicThinking(v: Boolean) {
+    fun updateAnthropicThinking(v: Boolean) {
         anthropicThinking = v
         saveSettings()
     }
