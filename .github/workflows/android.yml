@@ -27,8 +27,8 @@ jobs:
           SDKM="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n1)"
           yes | "$SDKM" --licenses > /dev/null || true
           if ! "$SDKM" "platforms;android-37"; then
-            echo "Pacotes disponíveis:"
-            "$SDKM" --list | grep -E "platforms;|build-tools;3" || true
+            "$SDKM" --version | sed 's/^/::notice title=sdkver::/'
+            "$SDKM" --list 2>/dev/null | grep -E "platforms;" | tr -d ' ' | sed 's/^/::notice title=pkg::/' | head -n 60
             exit 1
           fi
 
