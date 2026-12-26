@@ -30,7 +30,7 @@ crates/app    interface egui, jogos e entrada Android (android_main)
 rustup target add aarch64-linux-android
 cargo install cargo-apk --locked
 export ANDROID_HOME=~/Android/Sdk ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125
-cargo apk build --lib -p opencode-app --release
+cargo apk build --lib -p opencode-app
 ```
 
 Desktop para testar a interface: `cargo run -p opencode-app --bin opencode-desktop`.

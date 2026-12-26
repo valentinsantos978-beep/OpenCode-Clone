@@ -49,12 +49,12 @@ jobs:
       - name: Compilar APK
         run: |
           set -o pipefail
-          cargo apk build --lib -p opencode-app --release 2>&1 | tee build-android.log
+          cargo apk build --lib -p opencode-app 2>&1 | tee build-android.log
 
       - name: Coletar APK
         run: |
           mkdir -p dist
-          find target -name "*.apk" -path "*release*" -exec cp {} dist/ \;
+          find target -name "*.apk" -exec cp {} dist/ \;
           ls -la dist
           test -n "$(ls dist/*.apk 2>/dev/null)"
 
