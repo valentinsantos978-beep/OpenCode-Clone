@@ -1,8 +1,8 @@
-//! OpenCode Clone — interface egui (tema Material 3) para Android e desktop.
+//! OpenCode Clone — interface Material 3 (Expressive) em egui, para Android e desktop.
 mod games;
 mod theme;
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, vec2, Color32, Margin, RichText};
 use opencode_core::{
     chat::{self, Msg},
     providers::{self, Kind},
@@ -24,6 +24,7 @@ enum Tab {
 #[derive(PartialEq, Clone, Copy)]
 enum GameKind {
     Snake,
+    Game2048,
     TicTac,
     Reaction,
     Memory,
@@ -42,6 +43,7 @@ pub struct OpenCodeApp {
     tab: Tab,
     provider_idx: usize,
     search: String,
+    cat: usize,
     keys: HashMap<String, String>,
     key_input: String,
     custom_base: String,
@@ -53,6 +55,7 @@ pub struct OpenCodeApp {
     now: f64,
     game: GameKind,
     snake: games::Snake,
+    game2048: games::Game2048,
     tictac: games::TicTac,
     reaction: games::Reaction,
     memory: games::Memory,
@@ -77,6 +80,7 @@ impl OpenCodeApp {
             tab: Tab::Chat,
             provider_idx,
             search: String::new(),
+            cat: 0,
             keys: saved.keys,
             key_input: String::new(),
             custom_base: if saved.custom_base.is_empty() {
@@ -95,6 +99,7 @@ impl OpenCodeApp {
             now: 0.0,
             game: GameKind::Snake,
             snake: games::Snake::new(),
+            game2048: games::Game2048::new(),
             tictac: games::TicTac::new(),
             reaction: games::Reaction::new(),
             memory: games::Memory::new(0x1234_5678_9ABC_DEF1),
@@ -179,8 +184,11 @@ impl eframe::App for OpenCodeApp {
         self.now = now;
         self.poll_chat();
 
-        // Otimização de bateria: só redesenha em 60 fps quando algo se move
-        // (jogo ou aguardando resposta). Senão acorda a cada 500 ms.
+        // Área segura: espaço ocupado pela barra de status e pelos gestos.
+        let (top_in, bot_in) = safe_insets(ctx);
+
+        // Otimização de bateria: 60 fps só quando algo se move (jogo ou chat
+        // aguardando resposta); no resto, acorda a cada 500 ms.
         if self.pending.is_some() || self.tab == Tab::Games {
             ctx.request_repaint();
         } else {
@@ -188,27 +196,26 @@ impl eframe::App for OpenCodeApp {
         }
 
         egui::TopBottomPanel::top("top")
-            .frame(egui::Frame::none().fill(theme::SURFACE).inner_margin(egui::Margin { left: 16.0, right: 16.0, top: 14.0, bottom: 8.0 }))
+            .frame(
+                egui::Frame::none()
+                    .fill(theme::SURFACE)
+                    .inner_margin(Margin { left: 18.0, right: 18.0, top: 12.0 + top_in, bottom: 10.0 }),
+            )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("OpenCode").size(28.0).strong().color(theme::PRIMARY));
-                    egui::Frame::none()
-                        .fill(theme::SECONDARY_CONTAINER)
-                        .rounding(egui::Rounding::same(16.0))
-                        .inner_margin(egui::Margin::symmetric(12.0, 4.0))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(self.current().name).color(theme::ON_PRIMARY_CONTAINER));
-                        });
-                });
-                if let Some((text, t0)) = &self.toast {
-                    if now - t0 < 3.0 {
-                        ui.label(RichText::new(text.as_str()).color(theme::TERTIARY));
-                    }
-                }
+                ui.label(RichText::new("OpenCode").size(30.0).strong().color(theme::PRIMARY));
+                ui.label(
+                    RichText::new(format!("● {}", self.current().name))
+                        .size(13.0)
+                        .color(theme::ON_SURFACE_VARIANT),
+                );
             });
 
         egui::TopBottomPanel::bottom("nav")
-            .frame(egui::Frame::none().fill(theme::SURFACE_CONTAINER).inner_margin(egui::Margin::symmetric(8.0, 6.0)))
+            .frame(
+                egui::Frame::none()
+                    .fill(theme::SURFACE_LOW)
+                    .inner_margin(Margin { left: 8.0, right: 8.0, top: 8.0, bottom: 8.0 + bot_in }),
+            )
             .show(ctx, |ui| {
                 let items = [
                     (Tab::Chat, "💬", "Chat"),
@@ -220,12 +227,24 @@ impl eframe::App for OpenCodeApp {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(theme::SURFACE).inner_margin(egui::Margin::symmetric(14.0, 8.0)))
-            .show(ctx, |ui| match self.tab {
-                Tab::Chat => self.chat_tab(ui),
-                Tab::Providers => self.providers_tab(ui),
-                Tab::Games => self.games_tab(ui, dt),
-                Tab::About => self.about_tab(ui),
+            .frame(
+                egui::Frame::none()
+                    .fill(theme::SURFACE)
+                    .inner_margin(Margin { left: 14.0, right: 14.0, top: 8.0, bottom: 0.0 }),
+            )
+            .show(ctx, |ui| {
+                if let Some((text, t0)) = self.toast.clone() {
+                    if now - t0 < 3.0 {
+                        theme::snackbar(ui, &text);
+                        ui.add_space(6.0);
+                    }
+                }
+                match self.tab {
+                    Tab::Chat => self.chat_tab(ui),
+                    Tab::Providers => self.providers_tab(ui),
+                    Tab::Games => self.games_tab(ui, dt),
+                    Tab::About => self.about_tab(ui),
+                }
             });
     }
 
@@ -238,11 +257,9 @@ impl OpenCodeApp {
     fn chat_tab(&mut self, ui: &mut egui::Ui) {
         let p = self.current();
         let (_, _, model) = self.endpoint();
-        theme::title(ui, "Conversa");
-        ui.label(RichText::new(format!("{} · {}", p.name, model)).color(theme::ON_SURFACE_VARIANT));
-        ui.add_space(4.0);
+        theme::header(ui, "Conversa", &format!("{} · {}", p.name, model));
 
-        let h = (ui.available_height() - 72.0).max(120.0);
+        let h = (ui.available_height() - 76.0).max(120.0);
         egui::ScrollArea::vertical()
             .stick_to_bottom(true)
             .max_height(h)
@@ -258,21 +275,21 @@ impl OpenCodeApp {
                     });
                 }
                 if self.pending.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(RichText::new("Pensando...").color(theme::ON_SURFACE_VARIANT));
-                    });
+                    theme::wavy(ui, 140.0, self.now);
+                    ui.label(RichText::new("Pensando...").color(theme::ON_SURFACE_VARIANT));
                 }
             });
 
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let edit = egui::TextEdit::singleline(&mut self.input)
-                .hint_text("Digite sua mensagem")
-                .desired_width(ui.available_width() - 120.0);
-            let resp = ui.add(edit);
+            let w = (ui.available_width() - 120.0).max(100.0);
+            let resp = ui
+                .allocate_ui(vec2(w, 56.0), |ui| {
+                    theme::text_field(ui, &mut self.input, "Digite sua mensagem", false)
+                })
+                .inner;
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let clicked = theme::button(ui, "Enviar", Btn::Filled, egui::vec2(104.0, 52.0)).clicked();
+            let clicked = theme::fab(ui, "Enviar").clicked();
             if clicked || enter {
                 self.send();
             }
@@ -280,31 +297,55 @@ impl OpenCodeApp {
     }
 
     fn providers_tab(&mut self, ui: &mut egui::Ui) {
-        theme::title(ui, "Provedores");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.search)
-                .hint_text(format!("Buscar entre {} provedores...", providers::ALL.len()))
-                .desired_width(f32::INFINITY),
+        theme::header(
+            ui,
+            "Provedores",
+            &format!("{} provedores disponíveis", providers::ALL.len()),
         );
+        theme::text_field(ui, &mut self.search, "Buscar provedor...", false);
+
+        // categorias únicas, na ordem do catálogo
+        let mut cats: Vec<&'static str> = vec!["Todos"];
+        for p in providers::ALL {
+            if !cats.contains(&p.category) {
+                cats.push(p.category);
+            }
+        }
+        ui.add_space(4.0);
+        egui::ScrollArea::horizontal().id_source("cats").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (i, c) in cats.iter().enumerate() {
+                    if theme::chip(ui, c, self.cat == i).clicked() {
+                        self.cat = i;
+                    }
+                }
+            });
+        });
+
         let q = self.search.to_lowercase();
+        let cat_name = cats[self.cat.min(cats.len() - 1)];
         let list: Vec<usize> = (0..providers::ALL.len())
             .filter(|&i| {
                 let p = &providers::ALL[i];
-                q.is_empty() || p.name.to_lowercase().contains(&q) || p.category.to_lowercase().contains(&q)
+                (self.cat == 0 || p.category == cat_name)
+                    && (q.is_empty() || p.name.to_lowercase().contains(&q) || p.category.to_lowercase().contains(&q))
             })
             .collect();
         ui.label(RichText::new(format!("{} resultados", list.len())).color(theme::ON_SURFACE_VARIANT));
 
         let mut chosen = None;
-        egui::ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
-            for &i in &list {
-                let p = providers::ALL[i];
-                let label = format!("{}  ·  {}", p.name, p.category);
-                if ui.selectable_label(i == self.provider_idx, label).clicked() {
-                    chosen = Some(i);
+        let list_h = (ui.available_height() * 0.42).max(160.0);
+        egui::ScrollArea::vertical()
+            .id_source("plist")
+            .max_height(list_h)
+            .show(ui, |ui| {
+                for &i in &list {
+                    let p = providers::ALL[i];
+                    if theme::list_item(ui, p.name, p.category, i == self.provider_idx).clicked() {
+                        chosen = Some(i);
+                    }
                 }
-            }
-        });
+            });
         if let Some(i) = chosen {
             self.provider_idx = i;
             self.key_input.clear();
@@ -312,84 +353,78 @@ impl OpenCodeApp {
 
         ui.add_space(6.0);
         let p = self.current();
-        theme::card(theme::SURFACE_CONTAINER).show(ui, |ui| {
-            ui.label(RichText::new(p.name).size(22.0).strong());
-            ui.label(
-                RichText::new(format!(
-                    "Tipo: {:?} · Endpoint: {}",
-                    p.kind,
-                    if p.base_url.is_empty() { "-" } else { p.base_url }
-                ))
-                .color(theme::ON_SURFACE_VARIANT)
-                .small(),
-            );
-            if p.id == "custom" {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.custom_base)
-                        .hint_text("URL base (ex: http://192.168.0.10:11434/v1)")
-                        .desired_width(f32::INFINITY),
+        egui::ScrollArea::vertical().id_source("detail").show(ui, |ui| {
+            theme::card(2).show(ui, |ui| {
+                ui.label(RichText::new(p.name).size(22.0).strong());
+                ui.label(
+                    RichText::new(format!(
+                        "Tipo: {:?} · {}",
+                        p.kind,
+                        if p.base_url.is_empty() { "-" } else { p.base_url }
+                    ))
+                    .small()
+                    .color(theme::ON_SURFACE_VARIANT),
                 );
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.custom_model)
-                        .hint_text("Nome do modelo")
-                        .desired_width(f32::INFINITY),
-                );
-            }
-            let has_key = !self.key_for_current().is_empty();
-            let status = if has_key {
-                RichText::new("✔ chave salva").color(Color32::from_rgb(140, 230, 160))
-            } else if p.key_required {
-                RichText::new("✖ API key obrigatória").color(theme::TERTIARY)
-            } else {
-                RichText::new("API key opcional").color(theme::ON_SURFACE_VARIANT)
-            };
-            ui.label(status);
-            ui.add(
-                egui::TextEdit::singleline(&mut self.key_input)
-                    .password(true)
-                    .hint_text("Cole a API key aqui")
-                    .desired_width(f32::INFINITY),
-            );
-            ui.horizontal_wrapped(|ui| {
-                if theme::button(ui, "Salvar", Btn::Filled, egui::vec2(0.0, 44.0)).clicked() {
-                    let key = self.key_input.trim().to_string();
-                    if !key.is_empty() {
-                        self.keys.insert(p.id.to_string(), key);
-                        self.key_input.clear();
-                        self.show_toast(format!("Chave de {} salva", p.name));
+                if p.id == "custom" {
+                    theme::text_field(ui, &mut self.custom_base, "URL base (ex: http://192.168.0.10:11434/v1)", false);
+                    ui.add_space(6.0);
+                    theme::text_field(ui, &mut self.custom_model, "Nome do modelo", false);
+                }
+                let has_key = !self.key_for_current().is_empty();
+                let status = if has_key {
+                    RichText::new("✔ chave salva").color(theme::SUCCESS)
+                } else if p.key_required {
+                    RichText::new("✖ API key obrigatória").color(theme::TERTIARY)
+                } else {
+                    RichText::new("API key opcional").color(theme::ON_SURFACE_VARIANT)
+                };
+                ui.label(status);
+                theme::text_field(ui, &mut self.key_input, "Cole a API key aqui", true);
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if theme::button(ui, "Salvar", Btn::Filled).clicked() {
+                        let key = self.key_input.trim().to_string();
+                        if !key.is_empty() {
+                            self.keys.insert(p.id.to_string(), key);
+                            self.key_input.clear();
+                            self.show_toast(format!("Chave de {} salva", p.name));
+                        }
                     }
-                }
-                if theme::button(ui, "Remover", Btn::Outlined, egui::vec2(0.0, 44.0)).clicked() {
-                    self.keys.remove(p.id);
-                    self.show_toast("Chave removida");
-                }
-                if theme::button(ui, "Usar no chat", Btn::Tonal, egui::vec2(0.0, 44.0)).clicked() {
-                    self.tab = Tab::Chat;
-                }
+                    if theme::button(ui, "Remover", Btn::Outlined).clicked() {
+                        self.keys.remove(p.id);
+                        self.show_toast("Chave removida");
+                    }
+                    if theme::button(ui, "Usar no chat", Btn::Tonal).clicked() {
+                        self.tab = Tab::Chat;
+                    }
+                });
             });
         });
     }
 
     fn games_tab(&mut self, ui: &mut egui::Ui, dt: f64) {
-        theme::title(ui, "Mini-jogos");
-        ui.label(RichText::new("Divirta-se enquanto o agente trabalha 😄").color(theme::ON_SURFACE_VARIANT));
-        ui.horizontal_wrapped(|ui| {
-            let list = [
-                (GameKind::Snake, "🐍 Snake"),
-                (GameKind::TicTac, "❌ Velha"),
-                (GameKind::Reaction, "⚡ Reação"),
-                (GameKind::Memory, "🧠 Memória"),
-            ];
-            for (g, label) in list {
-                if ui.selectable_label(self.game == g, label).clicked() {
-                    self.game = g;
+        theme::header(ui, "Mini-jogos", "Divirta-se enquanto o agente trabalha 😄");
+        egui::ScrollArea::horizontal().id_source("games_chips").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let list = [
+                    (GameKind::Snake, "🐍 Snake"),
+                    (GameKind::Game2048, "🔢 2048"),
+                    (GameKind::TicTac, "❌ Velha"),
+                    (GameKind::Reaction, "⚡ Reação"),
+                    (GameKind::Memory, "🧠 Memória"),
+                ];
+                for (g, label) in list {
+                    if theme::chip(ui, label, self.game == g).clicked() {
+                        self.game = g;
+                    }
                 }
-            }
+            });
         });
-        ui.add_space(4.0);
-        theme::card(theme::SURFACE_CONTAINER).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| match self.game {
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical().id_source("game_area").show(ui, |ui| {
+            theme::card(1).show(ui, |ui| match self.game {
                 GameKind::Snake => self.snake.ui(ui, dt),
+                GameKind::Game2048 => self.game2048.ui(ui),
                 GameKind::TicTac => self.tictac.ui(ui),
                 GameKind::Reaction => self.reaction.ui(ui, self.now),
                 GameKind::Memory => self.memory.ui(ui, self.now),
@@ -398,8 +433,8 @@ impl OpenCodeApp {
     }
 
     fn about_tab(&mut self, ui: &mut egui::Ui) {
-        theme::title(ui, "Sobre");
-        theme::card(theme::SURFACE_CONTAINER).show(ui, |ui| {
+        theme::header(ui, "Sobre", "OpenCode Clone para Android");
+        theme::card(1).show(ui, |ui| {
             ui.label(
                 RichText::new(format!(
                     "Versão {} · {} provedores de IA",
@@ -414,13 +449,47 @@ impl OpenCodeApp {
             ui.label("• Modo demo offline para testar sem chave.");
             ui.label("• Provedores locais (Ollama, LM Studio, etc.): use o IP do PC na rede Wi-Fi, não localhost.");
             ui.label("• As chaves ficam salvas só neste aparelho.");
-            ui.label("• Mini-jogos: Snake, Jogo da Velha, Teste de Reação e Memória.");
+            ui.label("• Mini-jogos: Snake, 2048, Jogo da Velha, Reação e Memória.");
         });
         ui.add_space(8.0);
-        theme::card(theme::SECONDARY_CONTAINER).show(ui, |ui| {
-            ui.label(RichText::new("Build automático").strong().color(theme::ON_PRIMARY_CONTAINER));
+        theme::card(3).show(ui, |ui| {
+            ui.label(RichText::new("Build automático").strong().color(theme::PRIMARY));
             ui.label("O APK é gerado pelo GitHub Actions a cada push. Baixe em Actions → Artifacts.");
         });
+    }
+}
+
+// ---------------------------------------------------------------- área segura
+
+#[cfg(target_os = "android")]
+thread_local! {
+    // eframe roda na mesma thread do android_main, então guardamos aqui o
+    // AndroidApp para consultar a área visível (content_rect) a cada frame.
+    static ANDROID: std::cell::RefCell<Option<android_activity::AndroidApp>> =
+        std::cell::RefCell::new(None);
+}
+
+/// (topo, base) em pontos ocupados por barra de status e gestos.
+fn safe_insets(ctx: &egui::Context) -> (f32, f32) {
+    #[cfg(target_os = "android")]
+    {
+        let ppp = ctx.pixels_per_point();
+        let h = ctx.screen_rect().height();
+        let rect = ANDROID.with(|a| a.borrow().as_ref().map(|app| app.content_rect()));
+        if let Some(r) = rect {
+            if r.bottom > r.top {
+                let top = (r.top as f32 / ppp).max(0.0);
+                let bottom = (h - r.bottom as f32 / ppp).max(0.0);
+                return (top, bottom);
+            }
+        }
+        // sem informação do sistema: margem segura padrão
+        (30.0, 28.0)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = ctx;
+        (0.0, 0.0)
     }
 }
 
@@ -439,6 +508,7 @@ pub fn start(options: eframe::NativeOptions) -> Result<(), eframe::Error> {
 #[no_mangle]
 fn android_main(app: android_activity::AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
+    ANDROID.with(|a| *a.borrow_mut() = Some(app.clone()));
     let options = eframe::NativeOptions {
         event_loop_builder: Some(Box::new(move |builder| {
             builder.with_android_app(app);
@@ -447,3 +517,6 @@ fn android_main(app: android_activity::AndroidApp) {
     };
     let _ = start(options);
 }
+
+#[allow(dead_code)]
+const _UNUSED: Color32 = Color32::TRANSPARENT;
