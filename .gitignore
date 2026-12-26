@@ -1,6 +1,10 @@
-target/
+build/
+.gradle/
+app/build/
+local.properties
 dist/
 *.apk
 *.aab
 .idea/
 .vscode/
+.kotlin/

@@ -13,7 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -22,73 +22,33 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Instalar NDK e plataforma Android
+      - name: Instalar plataforma Android 35 e build-tools
         run: |
-          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKM" ]; then SDKM="$(ls -d $ANDROID_HOME/cmdline-tools/*/bin/sdkmanager | head -n1)"; fi
+          SDKM="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n1)"
           yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-30" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          "$SDKM" "platforms;android-35" "build-tools;35.0.0"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          gradle-version: "8.9"
 
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Verificar código Rust (desktop, rápido)
-        run: |
-          set -o pipefail
-          cargo check --workspace 2>&1 | tee check.log
-
-      - name: Instalar cargo-apk
-        run: cargo install cargo-apk --locked 2>&1 | tee install-cargo-apk.log
-
-      - name: Compilar APK
-        run: |
-          set -o pipefail
-          cargo apk build --lib -p opencode-app 2>&1 | tee build-android.log
+      - name: Compilar APK (debug, já assinado)
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
 
       - name: Coletar APK
         run: |
           mkdir -p dist
-          find target -name "*.apk" -exec cp {} dist/ \;
+          cp app/build/outputs/apk/debug/app-debug.apk dist/OpenCodeClone.apk
           ls -la dist
-          test -n "$(ls dist/*.apk 2>/dev/null)"
-
-      - name: Anotar erros de compilação
-        if: always()
-        run: |
-          for f in check.log build-android.log install-cargo-apk.log; do
-            [ -f "$f" ] || continue
-            sed 's/\x1b\[[0-9;]*m//g' "$f" | grep -nE "error|Error|failed|panicked|No such file|Caused by" | grep -vE "Compiling|Downloaded|thiserror|Checking|warning" | head -n 40 | while IFS= read -r line; do
-              echo "::error title=$f::${line//$'\r'/}"
-            done
-            echo "----- ultimas 80 linhas de $f -----"
-            tail -n 80 "$f"
-          done
-
-      - name: Enviar logs de diagnóstico
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-logs
-          path: |
-            check.log
-            install-cargo-apk.log
-            build-android.log
-          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
           name: OpenCodeClone-apk
-          path: dist/*.apk
+          path: dist/OpenCodeClone.apk
 
       - name: Publicar release (quando há tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.apk
+          files: dist/OpenCodeClone.apk
           generate_release_notes: true
