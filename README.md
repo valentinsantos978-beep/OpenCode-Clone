@@ -7,7 +7,7 @@ Clone do OpenCode para celular, feito com **Kotlin + Jetpack Compose** e o **Mat
 - **Chat** com provedores que usam API key (formato OpenAI ou Anthropic).
 - **Mais de 100 provedores**, incluindo OpenAI, Anthropic, Gemini, Mistral, Groq, DeepSeek, Qwen, Maritaca (Brasil), OpenRouter, provedores locais (Ollama, LM Studio, vLLM...) e um provedor personalizado.
 - **Modo demo offline** para testar sem chave.
-- **Mini-jogos** para jogar enquanto o agente trabalha: Snake, 2048, Jogo da Velha (IA imbatível), Teste de Reação e Memória.
+
 - Chaves salvas só no aparelho.
 
 ## Estrutura

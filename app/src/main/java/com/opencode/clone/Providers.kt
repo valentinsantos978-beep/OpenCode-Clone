@@ -71,6 +71,7 @@ val PROVIDERS: List<Provider> = listOf(
     c("sakura", "Sakura Internet", "Ásia", "https://api.ai.sakura.ad.jp/v1", "gpt-oss-120b"),
     c("perplexity", "Perplexity (busca + IA)", "Geral", "https://api.perplexity.ai", "sonar"),
     c("meta_llama", "Meta Llama API", "Geral", "https://api.llama.com/compat/v1", "Llama-4-Scout-17B-16E-Instruct-FP8"),
+    c("tokenrouter", "TokenRouter (gateway OpenAI)", "Gateway", "https://api.tokenrouter.com/v1", "openai/gpt-4o-mini"),
     c("openrouter", "OpenRouter (300+ modelos)", "Gateway", "https://openrouter.ai/api/v1", "openrouter/auto"),
     c("requesty", "Requesty", "Gateway", "https://router.requesty.ai/v1", "openai/gpt-4o-mini"),
     c("helicone", "Helicone", "Gateway", "https://ai-gateway.helicone.ai/v1", "gpt-4o-mini"),
