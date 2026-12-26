@@ -25,6 +25,7 @@ android-activity = { version = "0.6", features = ["native-activity"] }
 package = "com.opencode.clone"
 apk_name = "OpenCodeClone"
 build_targets = ["aarch64-linux-android", "armv7-linux-androideabi"]
+android_version = 34
 min_sdk_version = 26
 target_sdk_version = 34
 
