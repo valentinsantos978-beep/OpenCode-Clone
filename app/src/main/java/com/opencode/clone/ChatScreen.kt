@@ -92,6 +92,16 @@ fun ChatScreen(store: AppStore, notify: (String) -> Unit) {
         if (listState.firstVisibleItemIndex <= 1) listState.scrollToItem(0)
     }
 
+    var openPath by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(store.openRequest) {
+        val r = store.openRequest
+        if (r != null) {
+            store.openRequest = null
+            openPath = r
+            showFiles = true
+        }
+    }
+
     val submit: () -> Unit = {
         val t = input.trim()
         if (t.isNotEmpty()) {
@@ -208,7 +218,10 @@ fun ChatScreen(store: AppStore, notify: (String) -> Unit) {
     }
 
     if (showList) ConversationSheet(store) { showList = false }
-    if (showFiles) WorkspaceSheet(store, conv) { showFiles = false }
+    if (showFiles) WorkspaceSheet(store, conv, openPath) {
+        showFiles = false
+        openPath = null
+    }
 }
 
 /** Setinha para a esquerda, na borda direita, que abre o workspace. */
@@ -317,6 +330,7 @@ private fun UserBubble(m: Msg) {
 @Composable
 private fun AssistantBlock(m: Msg, store: AppStore, onRetry: () -> Unit) {
     val waiting = m.streaming && m.content.isEmpty() && m.thinking.isEmpty()
+    val ctx = LocalContext.current
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (store.showThinking && m.thinking.isNotEmpty()) ThinkingCard(m.id, m.thinking, m.streaming)
         if (waiting) {
@@ -341,7 +355,12 @@ private fun AssistantBlock(m: Msg, store: AppStore, onRetry: () -> Unit) {
                 )
             }
         }
-        if (m.error) TextButton(onClick = onRetry) { Text("Tentar de novo") }
+        if (!m.streaming && m.content.isNotEmpty()) {
+            Row {
+                TextButton(onClick = { copyText(ctx, m.content) }) { Text("Copiar resposta") }
+                if (m.error) TextButton(onClick = onRetry) { Text("Tentar de novo") }
+            }
+        }
     }
 }
 
@@ -521,9 +540,9 @@ private fun ConversationSheet(store: AppStore, onDismiss: () -> Unit) {
 
 /** Workspace: arquivos (marcar para anexar), visualizador e atividade das ferramentas. */
 @Composable
-private fun WorkspaceSheet(store: AppStore, conv: Conversation, onDismiss: () -> Unit) {
+private fun WorkspaceSheet(store: AppStore, conv: Conversation, initialOpen: String?, onDismiss: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(0) }
-    var viewing by rememberSaveable { mutableStateOf<String?>(null) }
+    var viewing by rememberSaveable(initialOpen) { mutableStateOf(initialOpen) }
     val files = remember(store.aiFiles.size, store.aiFiles.values.toList()) {
         Workspace.all().map { Workspace.rel(it) }.sorted()
     }

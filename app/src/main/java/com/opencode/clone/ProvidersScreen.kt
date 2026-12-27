@@ -259,6 +259,11 @@ fun SettingsScreen(store: AppStore) {
                         subtitle = "Pede ao Claude que pense antes de responder. Desligado quando há ferramentas.",
                         checked = store.anthropicThinking,
                     ) { store.updateAnthropicThinking(it) }
+                    SettingRow(
+                        title = "Abrir e marcar arquivos criados pela IA",
+                        subtitle = "Ao fim da resposta, os arquivos que a IA criou ou alterou são marcados para anexar e o workspace abre neles.",
+                        checked = store.autoOpen,
+                    ) { store.updateAutoOpen(it) }
                 }
             }
         }

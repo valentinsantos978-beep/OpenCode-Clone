@@ -88,6 +88,7 @@ object ChatEngine {
     private suspend fun agent(store: AppStore, conv: Conversation, p: Provider, key: String, stop: AtomicBoolean) {
         val (base, model) = endpointOf(store, p)
         var failure: String? = null
+        val turnFiles = LinkedHashSet<String>()
         try {
             for (step in 0 until MAX_STEPS) {
                 if (stop.get()) break
@@ -146,7 +147,10 @@ object ChatEngine {
                     } else {
                         withContext(Dispatchers.IO) { Tools.run(c.name, c.args) }
                     }
-                    res.touched.forEach { (path, action) -> store.markAi(path, action) }
+                    res.touched.forEach { (path, action) ->
+                        store.markAi(path, action)
+                        if (action != "apagado") turnFiles.add(path)
+                    }
                     conv.messages.add(
                         Msg(role = "tool", content = res.output, callId = c.id, toolName = c.name, toolArgs = c.args)
                     )
@@ -164,6 +168,10 @@ object ChatEngine {
             if (conv.title == DEFAULT_TITLE) conv.title = titleFrom(conv.messages)
             conv.updatedAt = System.currentTimeMillis()
             store.save()
+            if (turnFiles.isNotEmpty() && store.autoOpen) {
+                turnFiles.take(5).forEach { store.attach(it) }
+                store.requestOpen(turnFiles.last())
+            }
             val last = conv.messages.lastOrNull { it.role == "assistant" && !it.error && it.content.isNotBlank() }
             if (failure == null && !stop.get() && last != null && !Foreground.visible) {
                 Notifier.done(Graph.app, conv.title, last.content.take(120))

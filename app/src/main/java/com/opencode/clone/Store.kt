@@ -71,6 +71,10 @@ class AppStore(ctx: Context) {
     var showThinking by mutableStateOf(prefs.getBoolean("show_thinking", true))
     var anthropicThinking by mutableStateOf(prefs.getBoolean("anth_thinking", false))
     var currentId by mutableStateOf(prefs.getString("current", "") ?: "")
+    /** Abre e marca os arquivos que a IA criou ou alterou no fim de cada resposta. */
+    var autoOpen by mutableStateOf(prefs.getBoolean("auto_open", true))
+    /** Caminho que o workspace deve abrir na próxima vez que a tela for mostrada. */
+    var openRequest by mutableStateOf<String?>(null)
 
     init {
         runCatching {
@@ -118,6 +122,15 @@ class AppStore(ctx: Context) {
     fun updateShowThinking(v: Boolean) {
         showThinking = v
         saveSettings()
+    }
+
+    fun updateAutoOpen(v: Boolean) {
+        autoOpen = v
+        saveSettings()
+    }
+
+    fun requestOpen(path: String) {
+        openRequest = path
     }
 
     fun updateAnthropicThinking(v: Boolean) {
@@ -210,6 +223,7 @@ class AppStore(ctx: Context) {
             .putString("custom_base", customBase)
             .putBoolean("show_thinking", showThinking)
             .putBoolean("anth_thinking", anthropicThinking)
+            .putBoolean("auto_open", autoOpen)
             .apply()
     }
 
