@@ -16,7 +16,12 @@ const val DEFAULT_TITLE = "Nova conversa"
 
 fun newId(): String = System.nanoTime().toString(36) + (0..99999).random().toString(36)
 
-/** Uma mensagem. [streaming] = ainda está chegando do modelo. */
+/**
+ * Uma mensagem.
+ * role: user | assistant | tool | notice (aviso local, não vai para a API).
+ * files: caminhos anexados (separados por \n) em mensagens do usuário.
+ * toolCallsJson: chamadas de ferramenta pedidas pelo assistente, em JSON.
+ */
 data class Msg(
     val id: String = newId(),
     val role: String,
@@ -24,22 +29,28 @@ data class Msg(
     val thinking: String = "",
     val error: Boolean = false,
     val streaming: Boolean = false,
+    val files: String = "",
+    val callId: String = "",
+    val toolName: String = "",
+    val toolArgs: String = "",
+    val toolCallsJson: String = "",
 )
 
 /** Uma conversa com histórico completo. */
 class Conversation(
     val id: String,
     title: String,
-    val providerId: String,
+    providerId: String,
     updatedAt: Long,
     initial: List<Msg>,
 ) {
     var title by mutableStateOf(title)
+    var providerId by mutableStateOf(providerId)
     var updatedAt by mutableStateOf(updatedAt)
     val messages: SnapshotStateList<Msg> = mutableStateListOf<Msg>().also { it.addAll(initial) }
 }
 
-/** Configurações, chaves e conversas. Conversas são salvas em arquivo JSON. */
+/** Configurações, chaves, modelos, conversas e arquivos do agente. */
 class AppStore(ctx: Context) {
     private val prefs = ctx.getSharedPreferences("opencode", Context.MODE_PRIVATE)
     private val file = File(ctx.filesDir, "conversations.json")
@@ -47,7 +58,13 @@ class AppStore(ctx: Context) {
 
     val keys = mutableStateMapOf<String, String>()
     val models = mutableStateMapOf<String, String>()
+    val modelLists = mutableStateMapOf<String, List<String>>()
+    val modelStatus = mutableStateMapOf<String, String>()
     val conversations = mutableStateListOf<Conversation>()
+    /** caminho do arquivo -> "criado" | "editado" (feito pela IA). */
+    val aiFiles = mutableStateMapOf<String, String>()
+    /** arquivos marcados para entrar no próximo envio. */
+    val attached = mutableStateListOf<String>()
 
     var providerId by mutableStateOf(prefs.getString("provider", "demo") ?: "demo")
     var customBase by mutableStateOf(prefs.getString("custom_base", "http://192.168.0.10:11434/v1") ?: "")
@@ -108,6 +125,36 @@ class AppStore(ctx: Context) {
         saveSettings()
     }
 
+    // ------------------------------------------------------------ workspace
+    fun attach(path: String) {
+        if (!attached.contains(path)) attached.add(path)
+    }
+
+    fun detach(path: String) {
+        attached.remove(path)
+    }
+
+    fun clearAttached() {
+        attached.clear()
+    }
+
+    /** Registra ação da IA sobre um arquivo. "apagado" remove o registro. */
+    fun markAi(path: String, action: String) {
+        if (action == "apagado") {
+            aiFiles.remove(path)
+            attached.remove(path)
+        } else {
+            aiFiles[path] = action
+        }
+        save()
+    }
+
+    fun forgetAi(path: String) {
+        aiFiles.remove(path)
+        attached.remove(path)
+        save()
+    }
+
     // ------------------------------------------------------------ conversas
     fun current(): Conversation =
         conversations.firstOrNull { it.id == currentId } ?: conversations.firstOrNull() ?: newConversation()
@@ -139,15 +186,18 @@ class AppStore(ctx: Context) {
         newConversation()
     }
 
-    /** Salva conversas em segundo plano (escrita atômica). */
+    /** Salva tudo em segundo plano (escrita atômica por arquivo temporário). */
     fun save() {
-        val json = encodeConversations()
+        val json = encodeAll()
         prefs.edit().putString("current", currentId).apply()
         writer.execute {
             runCatching {
                 val tmp = File(file.parentFile, file.name + ".tmp")
                 tmp.writeText(json)
-                tmp.renameTo(file)
+                if (!tmp.renameTo(file)) {
+                    file.delete()
+                    tmp.renameTo(file)
+                }
             }
         }
     }
@@ -163,7 +213,7 @@ class AppStore(ctx: Context) {
             .apply()
     }
 
-    private fun encodeConversations(): String {
+    private fun encodeAll(): String {
         val arr = JSONArray()
         for (c in conversations) {
             val msgs = JSONArray()
@@ -175,6 +225,11 @@ class AppStore(ctx: Context) {
                         .put("content", m.content)
                         .put("thinking", m.thinking)
                         .put("error", m.error)
+                        .put("files", m.files)
+                        .put("callId", m.callId)
+                        .put("toolName", m.toolName)
+                        .put("toolArgs", m.toolArgs)
+                        .put("toolCallsJson", m.toolCallsJson)
                 )
             }
             arr.put(
@@ -186,7 +241,13 @@ class AppStore(ctx: Context) {
                     .put("messages", msgs)
             )
         }
-        return JSONObject().put("conversations", arr).put("current", currentId).toString()
+        val ai = JSONObject()
+        aiFiles.forEach { (k, v) -> ai.put(k, v) }
+        return JSONObject()
+            .put("conversations", arr)
+            .put("current", currentId)
+            .put("ai_files", ai)
+            .toString()
     }
 
     private fun load() {
@@ -205,6 +266,11 @@ class AppStore(ctx: Context) {
                         content = m.optString("content", ""),
                         thinking = m.optString("thinking", ""),
                         error = m.optBoolean("error", false),
+                        files = m.optString("files", ""),
+                        callId = m.optString("callId", ""),
+                        toolName = m.optString("toolName", ""),
+                        toolArgs = m.optString("toolArgs", ""),
+                        toolCallsJson = m.optString("toolCallsJson", ""),
                     )
                 }
                 conversations.add(
@@ -218,6 +284,9 @@ class AppStore(ctx: Context) {
                 )
             }
             currentId = root.optString("current", currentId)
+            root.optJSONObject("ai_files")?.let { o ->
+                o.keys().asSequence().forEach { aiFiles[it] = o.getString(it) }
+            }
         }
     }
 }

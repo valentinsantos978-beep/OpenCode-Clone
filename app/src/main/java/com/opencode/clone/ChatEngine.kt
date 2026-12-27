@@ -3,17 +3,15 @@ package com.opencode.clone
 import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
-
-/** Um pedaço de texto chegando do modelo (pensamento ou resposta). */
-private data class Delta(val thinking: Boolean, val text: String)
 
 /** true enquanto o app está visível. Usado para decidir se manda notificação. */
 object Foreground {
@@ -22,38 +20,42 @@ object Foreground {
 }
 
 /**
- * Motor de geração. Roda em escopo próprio (não preso à tela), então a resposta
- * continua mesmo com o app minimizado. Atualiza a tela em lotes (~25 vezes por segundo)
- * para ficar fluido sem recompor a cada token.
+ * Motor do agente. Roda em escopo próprio (não preso à tela), então continua
+ * mesmo com o app minimizado. Faz o ciclo: modelo -> ferramentas -> modelo,
+ * até o modelo responder sem pedir ferramenta (ou até o limite de passos).
  */
 object ChatEngine {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private const val MAX_STEPS = 25
+    private const val SYSTEM_PROMPT =
+        "Você é o OpenCode, um agente de programação que roda dentro de um app Android. " +
+            "Você tem ferramentas para listar, ler, criar, editar e apagar arquivos do workspace, " +
+            "buscar arquivos e texto, rodar comandos no shell e baixar páginas. " +
+            "Use as ferramentas para executar a tarefa em vez de só descrever. " +
+            "Responda em português. Use blocos de código com a linguagem indicada."
 
-    /** conversa id -> gerando agora (observável pela tela). */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val busy = mutableStateMapOf<String, Boolean>()
-    private val jobs = HashMap<String, Job>()
     private val stops = HashMap<String, AtomicBoolean>()
 
     fun stop(id: String) {
         stops[id]?.set(true)
-        jobs[id]?.cancel()
     }
 
-    /** Gera de novo a última resposta (usa a última mensagem do usuário). */
-    fun regenerate(store: AppStore, conv: Conversation) = send(store, conv, null)
+    fun regenerate(store: AppStore, conv: Conversation) = send(store, conv, null, emptyList())
 
-    /** Envia [text] (ou regenera, se for null) e faz streaming da resposta. */
-    fun send(store: AppStore, conv: Conversation, text: String?) {
+    /** Envia [text] (ou tenta de novo, se null) com os arquivos [files] anexados. */
+    fun send(store: AppStore, conv: Conversation, text: String?, files: List<String>) {
         if (busy[conv.id] == true) return
         val msgs = conv.messages
-        // remove erros anteriores antes de tentar de novo
-        while (msgs.isNotEmpty() && msgs.last().error) msgs.removeAt(msgs.lastIndex)
-        if (text != null) {
-            msgs.add(Msg(role = "user", content = text))
-        } else if (msgs.lastOrNull()?.role != "user") {
-            return
+        if (text == null) {
+            // tentar de novo: descarta o que veio depois da última mensagem do usuário
+            while (msgs.isNotEmpty() && msgs.last().role != "user") msgs.removeAt(msgs.lastIndex)
+            if (msgs.isEmpty()) return
+        } else {
+            msgs.add(Msg(role = "user", content = text, files = files.joinToString("\n")))
         }
 
+        conv.providerId = store.providerId
         val p = PROVIDERS.firstOrNull { it.id == conv.providerId } ?: PROVIDERS[0]
         val key = store.keys[p.id].orEmpty()
         if (p.keyRequired && key.isEmpty()) {
@@ -67,83 +69,181 @@ object ChatEngine {
             store.save()
             return
         }
-
-        val history = msgs.filter { !it.error && it.content.isNotEmpty() }.map { ChatMsg(it.role, it.content) }
-        val placeholder = Msg(role = "assistant", content = "", streaming = true)
-        msgs.add(placeholder)
-
-        val (base, model) = endpointOf(store, p)
         val stop = AtomicBoolean(false)
-        val thinkingOn = store.anthropicThinking
-        val ch = Channel<Delta>(Channel.UNLIMITED)
         stops[conv.id] = stop
         busy[conv.id] = true
+        scope.launch { agent(store, conv, p, key, stop) }
+    }
 
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            var error: String? = null
-            val sbText = StringBuilder()
-            val sbThink = StringBuilder()
+    /** Roda um comando do shell direto (/executar) e mostra o resultado como aviso. */
+    fun runLocal(store: AppStore, conv: Conversation, cmd: String) {
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { Tools.run("bash", JSONObject().put("command", cmd).toString()) }
+            res.touched.forEach { (path, action) -> store.markAi(path, action) }
+            conv.messages.add(Msg(role = "notice", content = "$ $cmd\n${res.output}"))
+            store.save()
+        }
+    }
 
-            // produtor: thread de rede, empurra pedaços para o canal
-            val producer = launch(Dispatchers.IO) {
-                try {
-                    Chat.stream(p, base, model, key, history, thinkingOn, { stop.get() }) { th, t ->
-                        ch.trySend(Delta(th, t))
+    private suspend fun agent(store: AppStore, conv: Conversation, p: Provider, key: String, stop: AtomicBoolean) {
+        val (base, model) = endpointOf(store, p)
+        var failure: String? = null
+        try {
+            for (step in 0 until MAX_STEPS) {
+                if (stop.get()) break
+                val placeholder = Msg(role = "assistant", content = "", streaming = true)
+                conv.messages.add(placeholder)
+                val pid = placeholder.id
+                val lock = Any()
+                val sbText = StringBuilder()
+                val sbThink = StringBuilder()
+                val history = history(conv.messages.dropLast(1), p)
+                val tools = if (p.kind == Kind.DEMO) emptyList() else Tools.specs
+
+                val calls: List<ToolCall> = coroutineScope {
+                    // atualiza a tela ~22 vezes por segundo, em vez de a cada token
+                    val ticker = launch {
+                        while (true) {
+                            delay(45)
+                            flush(conv, pid, lock, sbText, sbThink)
+                        }
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    error = friendlyError(e)
-                } finally {
-                    ch.close()
-                }
-            }
-
-            try {
-                // consumidor (thread principal): aplica em lotes
-                while (true) {
-                    val first = ch.receiveCatching().getOrNull() ?: break
-                    absorb(first, sbText, sbThink)
-                    while (true) {
-                        val more = ch.tryReceive().getOrNull() ?: break
-                        absorb(more, sbText, sbThink)
+                    try {
+                        withContext(Dispatchers.IO) {
+                            Chat.stream(
+                                p, base, model, key, history, store.anthropicThinking, tools, { stop.get() }
+                            ) { th, t ->
+                                synchronized(lock) {
+                                    if (th) sbThink.append(t) else sbText.append(t)
+                                }
+                            }
+                        }
+                    } finally {
+                        ticker.cancel()
                     }
-                    replace(conv, placeholder.id, Msg(placeholder.id, "assistant", sbText.toString(), sbThink.toString(), false, true))
-                    delay(40)
                 }
-                producer.join()
-            } finally {
-                // roda sempre: terminou, deu erro ou foi parado
-                val err = error
-                val stopped = stop.get()
-                val content = when {
-                    err == null -> sbText.toString()
-                    sbText.isEmpty() -> "⚠ $err"
-                    else -> "$sbText\n\n⚠ $err"
+
+                val text = synchronized(lock) { sbText.toString() }
+                val think = synchronized(lock) { sbThink.toString() }
+                val idx = conv.messages.indexOfFirst { it.id == pid }
+                if (idx >= 0) {
+                    if (text.isEmpty() && think.isEmpty() && calls.isEmpty() && stop.get()) {
+                        conv.messages.removeAt(idx)
+                    } else {
+                        conv.messages[idx] = conv.messages[idx].copy(
+                            content = text,
+                            thinking = think,
+                            streaming = false,
+                            toolCallsJson = encodeCalls(calls),
+                        )
+                    }
                 }
-                replace(conv, placeholder.id, Msg(placeholder.id, "assistant", content, sbThink.toString(), err != null, false))
-                busy.remove(conv.id)
-                jobs.remove(conv.id)
-                stops.remove(conv.id)
-                if (conv.title == DEFAULT_TITLE) conv.title = titleFrom(conv.messages)
-                conv.updatedAt = System.currentTimeMillis()
+                if (calls.isEmpty()) break
+
+                for (c in calls) {
+                    val res = if (stop.get()) {
+                        ToolResult("Cancelado pelo usuário antes de executar.")
+                    } else {
+                        withContext(Dispatchers.IO) { Tools.run(c.name, c.args) }
+                    }
+                    res.touched.forEach { (path, action) -> store.markAi(path, action) }
+                    conv.messages.add(
+                        Msg(role = "tool", content = res.output, callId = c.id, toolName = c.name, toolArgs = c.args)
+                    )
+                }
                 store.save()
-                if (err == null && !stopped && !Foreground.visible) {
-                    Notifier.done(Graph.app, conv.title, content.take(120).ifBlank { "Resposta pronta" })
-                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failure = friendlyError(e)
+        } finally {
+            closeStreaming(conv, failure)
+            busy.remove(conv.id)
+            stops.remove(conv.id)
+            if (conv.title == DEFAULT_TITLE) conv.title = titleFrom(conv.messages)
+            conv.updatedAt = System.currentTimeMillis()
+            store.save()
+            val last = conv.messages.lastOrNull { it.role == "assistant" && !it.error && it.content.isNotBlank() }
+            if (failure == null && !stop.get() && last != null && !Foreground.visible) {
+                Notifier.done(Graph.app, conv.title, last.content.take(120))
             }
         }
-        jobs[conv.id] = job
-        job.start()
     }
 
-    private fun absorb(d: Delta, text: StringBuilder, think: StringBuilder) {
-        if (d.thinking) think.append(d.text) else text.append(d.text)
-    }
-
-    private fun replace(conv: Conversation, id: String, m: Msg) {
+    private fun flush(conv: Conversation, id: String, lock: Any, text: StringBuilder, think: StringBuilder) {
+        val t = synchronized(lock) { text.toString() }
+        val th = synchronized(lock) { think.toString() }
         val i = conv.messages.indexOfFirst { it.id == id }
-        if (i >= 0) conv.messages[i] = m
+        if (i < 0) return
+        val m = conv.messages[i]
+        if (m.content != t || m.thinking != th) conv.messages[i] = m.copy(content = t, thinking = th)
+    }
+
+    /** Fecha a mensagem em streaming (terminou, parou ou deu erro). */
+    private fun closeStreaming(conv: Conversation, failure: String?) {
+        val i = conv.messages.indexOfLast { it.streaming }
+        if (i < 0) return
+        val m = conv.messages[i]
+        if (failure == null && m.content.isEmpty() && m.thinking.isEmpty()) {
+            conv.messages.removeAt(i)
+            return
+        }
+        conv.messages[i] = when {
+            failure == null -> m.copy(streaming = false)
+            m.content.isEmpty() -> m.copy(streaming = false, content = "⚠ $failure", error = true)
+            else -> m.copy(streaming = false, content = m.content + "\n\n⚠ $failure")
+        }
+    }
+
+    /** Histórico no formato da API. Avisos locais ficam de fora. */
+    private fun history(msgs: List<Msg>, p: Provider): List<ApiMsg> {
+        val out = ArrayList<ApiMsg>()
+        if (p.kind != Kind.DEMO) out.add(ApiMsg("system", SYSTEM_PROMPT))
+        for (m in msgs) {
+            if (m.error || m.streaming) continue
+            when (m.role) {
+                "user" -> out.add(ApiMsg("user", withFiles(m)))
+                "assistant" -> {
+                    val calls = decodeCalls(m.toolCallsJson)
+                    if (m.content.isEmpty() && calls.isEmpty()) continue
+                    out.add(ApiMsg("assistant", m.content, calls))
+                }
+                "tool" -> out.add(ApiMsg("tool", m.content, toolCallId = m.callId, toolName = m.toolName))
+            }
+        }
+        return out
+    }
+
+    /** Anexa o conteúdo atual dos arquivos marcados à mensagem enviada ao modelo. */
+    private fun withFiles(m: Msg): String {
+        if (m.files.isEmpty()) return m.content
+        val sb = StringBuilder(m.content)
+        m.files.split("\n").filter { it.isNotBlank() }.forEach { path ->
+            val f = runCatching { Workspace.resolve(path) }.getOrNull()
+            if (f != null && f.isFile) {
+                val body = runCatching { f.readText().take(30_000) }.getOrDefault("(não foi possível ler)")
+                sb.append("\n\n<arquivo caminho=\"").append(path).append("\">\n")
+                sb.append(body).append("\n</arquivo>")
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun encodeCalls(calls: List<ToolCall>): String {
+        if (calls.isEmpty()) return ""
+        val a = JSONArray()
+        calls.forEach { a.put(JSONObject().put("id", it.id).put("name", it.name).put("args", it.args)) }
+        return a.toString()
+    }
+
+    private fun decodeCalls(json: String): List<ToolCall> {
+        if (json.isEmpty()) return emptyList()
+        val a = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
+        return (0 until a.length()).map {
+            val o = a.getJSONObject(it)
+            ToolCall(o.optString("id"), o.optString("name"), o.optString("args"))
+        }
     }
 
     private fun titleFrom(msgs: List<Msg>): String {
